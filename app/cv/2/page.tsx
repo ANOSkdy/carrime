@@ -1,10 +1,10 @@
 ﻿'use client';
 
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useStepRouter } from '@/lib/navigation/use-step-router';
 import { Button } from '@/components/ui/Button';
 import { PageIntro } from '@/components/layout/PageIntro';
-import { stagger } from '@/lib/ui/stagger';
+import { StepActionBar } from '@/components/wizard/StepActionBar';
 import { BRAND_STORAGE_KEYS, getStorageItemWithLegacyFallback } from '@/lib/storage/branding';
 import { loadAiInputs, type AiInputData } from '@/lib/storage/ai-inputs';
 import { useAiGeneration } from '@/lib/ai/use-ai-generation';
@@ -16,17 +16,24 @@ import { saveResume } from '@/lib/storage/resume-save';
 
 export default function CVStep2() {
   const router = useStepRouter();
-  const [generatedPR, setGeneratedPR] = useState('');
+  const [draft, setDraft] = useState('');
+  // 作り直す前の文章（「元に戻す」用）
+  const [previousDraft, setPreviousDraft] = useState<string | null>(null);
+  const [isEditing, setIsEditing] = useState(false);
+  const [factChecked, setFactChecked] = useState(false);
   const { generate, loading, error: aiError } = useAiGeneration('/api/ai/selfpr');
   const [inputs, setInputs] = useState<AiInputData | null>(null);
   const [pageError, setPageError] = useState<ClientFailure | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [savedLoaded, setSavedLoaded] = useState(false);
+  const [fromAi, setFromAi] = useState(false);
   const edited = useRef(false);
+  const autoStarted = useRef(false);
 
   useEffect(() => {
     const controller = new AbortController();
     void Promise.resolve().then(() => {
       if (controller.signal.aborted) return;
-      // Hydrate browser storage after mounting without blocking the initial render.
       const loaded = loadAiInputs();
       if (loaded.status === 'ready') {
         setInputs(loaded.inputs);
@@ -40,97 +47,176 @@ export default function CVStep2() {
       }
     });
 
-    // 既存の自己PRがあればロード
     try {
       const resumeId = getStorageItemWithLegacyFallback(BRAND_STORAGE_KEYS.resumeId.current, BRAND_STORAGE_KEYS.resumeId.legacy);
       if (resumeId) {
         loadResumeResource(resumeId, 'selfpr')
-          .then(data => {
-            if (!controller.signal.aborted && !edited.current && typeof data.resume?.self_pr === 'string') setGeneratedPR(data.resume.self_pr);
+          .then((data) => {
+            if (controller.signal.aborted) return;
+            if (!edited.current && typeof data.resume?.self_pr === 'string') setDraft(data.resume.self_pr);
           })
           .catch(() => {
             if (!controller.signal.aborted) setPageError({ code: 'RESUME_LOAD_FAILED', correlationId: newCorrelationId(), retryable: false,
-              message: '保存済みの自己PRを読み込めませんでした。新しく生成する前に接続を確認してください。' });
-          });
+              message: '保存済みの自己PRを読み込めませんでした。新しく作る前に接続を確認してください。' });
+          })
+          .finally(() => { if (!controller.signal.aborted) setSavedLoaded(true); });
+      } else {
+        setSavedLoaded(true);
       }
     } catch {
-      // The input loader above already reports disabled/unavailable storage.
+      setSavedLoaded(true);
     }
     return () => controller.abort();
   }, []);
 
-  const generateAI = async () => {
-    if (!inputs) {
+  const buildPayload = (data: AiInputData) => ({
+    strengths: [data.pr_summary, data.occupation ? `希望職種: ${data.occupation}` : ''].filter(Boolean),
+    experience: data.episode,
+    keywords: data.policy ? `大切にしている価値観: ${data.policy}` : '',
+  });
+
+  const generateDraft = async () => {
+    if (!inputs) return;
+    const before = draft;
+    const result = await generate(buildPayload(inputs));
+    // 失敗したときは、表示中・編集中の文章をそのまま残す
+    if (result !== null) {
+      edited.current = true;
+      if (before.trim()) setPreviousDraft(before);
+      setDraft(result);
+      setFromAi(true);
+      setFactChecked(false);
+      setIsEditing(false);
+    }
+  };
+
+  // 保存済みの自己PRがなければ、下書きを先に作って表示する
+  useEffect(() => {
+    if (!savedLoaded || !inputs || autoStarted.current || draft.trim() || pageError) return;
+    autoStarted.current = true;
+    void generateDraft();
+    // generateDraft は inputs と draft から作るため、依存は上の条件で足りる
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [savedLoaded, inputs, draft, pageError]);
+
+  const restorePrevious = () => {
+    if (previousDraft === null) return;
+    setDraft(previousDraft);
+    setPreviousDraft(null);
+    setFactChecked(false);
+  };
+
+  const onConfirm = async () => {
+    const resumeId = getStorageItemWithLegacyFallback(BRAND_STORAGE_KEYS.resumeId.current, BRAND_STORAGE_KEYS.resumeId.legacy);
+    if (!resumeId) {
+      setPageError({ code: 'RESUME_ID_MISSING', correlationId: newCorrelationId(), retryable: false,
+        message: 'このURLでは履歴書の保存先が見つかりません。入力内容を控え、基本情報の画面で保存先を確認してください。' });
       return;
     }
-    const payload = {
-      strengths: [inputs.pr_summary, inputs.occupation ? `希望職種: ${inputs.occupation}` : ''].filter(Boolean),
-      experience: inputs.episode,
-      keywords: inputs.policy ? `大切にしている価値観: ${inputs.policy}` : '',
-    };
-    const result = await generate(payload);
-    if (result !== null) { edited.current = true; setGeneratedPR(result); }
-  };
-
-  const onSave = async () => {
+    setSaving(true);
     try {
-      const resumeId = getStorageItemWithLegacyFallback(BRAND_STORAGE_KEYS.resumeId.current, BRAND_STORAGE_KEYS.resumeId.legacy);
-      if (!resumeId) {
-        setPageError({ code: 'RESUME_ID_MISSING', correlationId: newCorrelationId(), retryable: false,
-          message: 'このURLでは履歴書の保存先が見つかりません。入力内容を控え、基本情報の画面で保存先を確認してください。' });
-        return;
-      }
-      const payload = {
-        resume_id: resumeId,
-        self_pr: generatedPR
-      };
-
-      await saveResume('PATCH', payload);
+      // 本人が確定した文章だけを保存し、PDFに使う
+      await saveResume('PATCH', { resume_id: resumeId, self_pr: draft });
       router.push('/cv/3');
-
     } catch {
       setPageError({ code: 'RESUME_SAVE_FAILED', correlationId: newCorrelationId(), retryable: false,
-        message: '自己PRを保存できませんでした。文章は画面に保持されています。接続を確認してもう一度保存してください。' });
+        message: '自己PRを保存できませんでした。文章は画面に残っています。接続を確認してもう一度「確定して次へ」を押してください。' });
+    } finally {
+      setSaving(false);
     }
   };
+
+  const hasDraft = draft.trim().length > 0;
 
   return (
     <div className="lx">
       <PageIntro
         eyebrow="Step 07 — Self PR"
-        title="自己PR"
-        description="AIが生成した自己PRを確認し、自由に編集できます。"
+        title="自分の言葉で確認"
+        description="内容が実際の経験と合っているか確認し、必要に応じて書き直してください。"
       />
-      
-      <div className="bg-blue-50 p-4 rounded mb-6">
-        <h3 className="font-bold text-sm mb-2 text-blue-800">AI アシスタント</h3>
-        <div className="text-xs mb-2 text-gray-500">
-          認識されているエピソード文字数: {inputs?.episode?.length || 0}文字
-        </div>
-        <Button onClick={generateAI} disabled={!inputs} isLoading={loading} size="sm" className="w-full sm:w-auto">
-          AIで自己PRを生成する
-        </Button>
-      </div>
+
       <AiErrorNotice error={pageError} preservesInput={false} showCorrelationId={pageError?.code === 'CLIENT_STORAGE_ERROR'} />
-      <AiErrorNotice error={aiError} onRetry={generateAI} busy={loading} />
+      <AiErrorNotice error={aiError} onRetry={generateDraft} busy={loading} preservesInput={hasDraft} />
 
-      <div className="mb-6">
-        <textarea 
-          className="w-full p-4 border rounded-md h-64"
-          value={generatedPR}
-          onChange={(e) => { edited.current = true; setGeneratedPR(e.target.value); }}
-          placeholder="AI生成結果がここに表示されます..."
-        />
+      <div className="space-y-4">
+        <section className="rounded-xl border border-gray-200 bg-white p-4" aria-busy={loading}>
+          <h3 className="mb-2 text-sm font-semibold text-blue-800">
+            {fromAi || !hasDraft ? 'AIが作成した下書き' : '保存済みの自己PR'}
+          </h3>
+          {loading && !hasDraft ? (
+            <p className="inline-flex items-center gap-2 text-sm text-gray-500">
+              <span aria-hidden="true" className="lx-breath h-1.5 w-1.5 rounded-full bg-current" />
+              回答をもとに下書きを作っています
+            </p>
+          ) : isEditing ? (
+            <textarea
+              aria-label="自己PRの文章"
+              className="h-64 w-full rounded-md border border-gray-300 p-3 text-base leading-relaxed text-gray-900 focus:outline-none focus:ring-2 focus:ring-blue-500"
+              value={draft}
+              onChange={(event) => { edited.current = true; setDraft(event.target.value); setFactChecked(false); }}
+            />
+          ) : hasDraft ? (
+            <p className="whitespace-pre-wrap text-[15px] leading-relaxed text-gray-800">{draft}</p>
+          ) : (
+            <p className="text-sm text-gray-500">まだ下書きがありません。AIで作るか、自分で書いてください。</p>
+          )}
+        </section>
+
+        <Button
+          variant="outline"
+          onClick={() => setIsEditing((value) => !value)}
+          disabled={loading}
+          className="justify-between font-semibold"
+        >
+          {isEditing ? '編集を終えて表示に戻す' : hasDraft ? '文章を編集する' : '自分で書く'}
+          <span aria-hidden="true" className="text-gray-400">›</span>
+        </Button>
+        <Button
+          variant="outline"
+          onClick={generateDraft}
+          disabled={!inputs}
+          isLoading={loading}
+          className="justify-between font-semibold"
+        >
+          {hasDraft ? '別の表現で作り直す' : 'AIで下書きを作る'}
+          <span aria-hidden="true" className="text-gray-400">›</span>
+        </Button>
+        {previousDraft !== null && !loading && (
+          <button
+            type="button"
+            onClick={restorePrevious}
+            className="min-h-[44px] text-sm font-semibold text-blue-700 underline-offset-4 hover:underline"
+          >
+            作り直す前の文章に戻す
+          </button>
+        )}
+
+        <div className="space-y-3 rounded-lg bg-gray-100/70 px-4 py-3">
+          <p className="text-xs leading-relaxed text-gray-600">
+            役職や人数、売上などの数字、資格など、実際と異なる記載がないか確認してください。AIは事実と違う内容を書くことがあります。
+          </p>
+          <label className="flex min-h-[44px] items-start gap-3 text-sm text-gray-800">
+            <input
+              type="checkbox"
+              className="mt-1"
+              checked={factChecked}
+              disabled={!hasDraft || loading}
+              onChange={(event) => setFactChecked(event.target.checked)}
+            />
+            内容が実際の経験と合っていることを確認しました
+          </label>
+        </div>
       </div>
 
-      <div className="lx-reveal flex gap-3" style={stagger(3)}>
-        <div className="min-w-0 flex-1">
-          <Button variant="outline" onClick={() => router.back()}>戻る</Button>
-        </div>
-        <div className="lx-sheen min-w-0 flex-1">
-          <Button onClick={onSave} disabled={!generatedPR || loading}>保存して次へ</Button>
-        </div>
-      </div>
+      <StepActionBar
+        onBack={() => router.push('/cv/1')}
+        primary={{ label: '確定して次へ', onClick: onConfirm, disabled: !hasDraft || loading || !factChecked, loading: saving }}
+      >
+        {hasDraft && !factChecked ? (
+          <p className="text-center text-xs text-gray-500">内容を確認してチェックを入れると確定できます</p>
+        ) : null}
+      </StepActionBar>
     </div>
   );
 }
