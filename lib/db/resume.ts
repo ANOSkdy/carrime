@@ -705,3 +705,44 @@ export async function createWork(data: {
 export async function deleteWork(id: string) {
   await query('delete from resume_works where id = $1', [id]);
 }
+
+/** 勤務先1件だけを更新する。ほかの勤務先は変更しない（履歴書IDで対象を限定する） */
+export async function updateWork(data: {
+  id: string;
+  resume_id: string;
+  company_name: string;
+  department?: string;
+  position?: string;
+  start_year?: number;
+  start_month?: number;
+  end_year?: number;
+  end_month?: number;
+  is_current?: boolean;
+  description?: string;
+}) {
+  const startDate = buildDate(data.start_year, data.start_month);
+  const endDate = data.is_current ? null : buildDate(data.end_year, data.end_month);
+
+  const { rows } = await query<{ id: string }>(
+    `update resume_works set
+      company_name = $3, department = $4, position = $5,
+      start_date = $6, end_date = $7, is_current = $8, description = $9, updated_at = now()
+     where id::text = $2
+       and resume_id = (select id from resume_drafts where ${identifierWhere(data.resume_id)} limit 1)
+     returning id`,
+    [
+      data.resume_id,
+      data.id,
+      data.company_name,
+      data.department ?? null,
+      data.position ?? null,
+      startDate,
+      endDate,
+      data.is_current ?? false,
+      data.description ?? null,
+    ]
+  );
+
+  if (!rows[0]) throw new Error('Work not found');
+  return rows[0].id;
+}

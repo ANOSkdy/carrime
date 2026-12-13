@@ -1,6 +1,9 @@
 import { NextResponse } from 'next/server';
-import { createWork, deleteWork, getResumeWorks } from '@/lib/db/resume';
+import { z } from 'zod';
+import { createWork, deleteWork, getResumeWorks, updateWork } from '@/lib/db/resume';
 import { WorkSchema } from '@/lib/validation/schemas';
+
+const WorkUpdateSchema = WorkSchema.extend({ id: z.string().min(1) });
 
 export const runtime = 'nodejs';
 
@@ -33,6 +36,25 @@ export async function POST(request: Request) {
   } catch (error: unknown) {
     const message = error instanceof Error ? error.message : 'Unexpected error';
     console.error('Work save error', { message });
+    return NextResponse.json({ error: '保存に失敗しました。時間をおいて再度お試しください。' }, { status: 400 });
+  }
+}
+
+// 勤務先ごとの編集。2社目を直しても1社目は変わらない
+export async function PUT(request: Request) {
+  try {
+    const body = await request.json();
+    const sanitizedBody = body?.is_current
+      ? { ...body, end_year: undefined, end_month: undefined }
+      : body;
+
+    const validated = WorkUpdateSchema.parse(sanitizedBody);
+    const id = await updateWork(validated);
+
+    return NextResponse.json({ success: true, id });
+  } catch (error: unknown) {
+    const message = error instanceof Error ? error.message : 'Unexpected error';
+    console.error('Work update error', { message });
     return NextResponse.json({ error: '保存に失敗しました。時間をおいて再度お試しください。' }, { status: 400 });
   }
 }
