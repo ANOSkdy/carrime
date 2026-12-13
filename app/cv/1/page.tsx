@@ -2,46 +2,87 @@
 
 import React, { useEffect, useState } from 'react';
 import { useStepRouter } from '@/lib/navigation/use-step-router';
-import { useForm } from 'react-hook-form';
-import { Button } from '@/components/ui/Button';
+import { Input } from '@/components/form/Input';
+import { Textarea } from '@/components/form/Textarea';
 import { PageIntro } from '@/components/layout/PageIntro';
-import { stagger } from '@/lib/ui/stagger';
+import { ChoiceGroup } from '@/components/wizard/ChoiceGroup';
+import { StepActionBar } from '@/components/wizard/StepActionBar';
+import { AiErrorNotice } from '@/components/ui/AiErrorNotice';
 import { BRAND_STORAGE_KEYS } from '@/lib/storage/branding';
 import { loadAiInputs } from '@/lib/storage/ai-inputs';
-import { AiErrorNotice } from '@/components/ui/AiErrorNotice';
 import { reportClientFailure, type ClientFailure } from '@/lib/ai/client';
 import { newCorrelationId } from '@/lib/observability/correlation';
+import {
+  HEARING_CATEGORIES,
+  NONE,
+  SCENES,
+  VALUES,
+  answersFromLegacy,
+  emptyAnswers,
+  hasEnoughForDraft,
+  loadHearing,
+  saveHearing,
+  toAiInputs,
+  type HearingAnswers,
+} from '@/lib/cv/hearing';
 
-// 新しい4つの質問に対応するデータ型
-type AiInputData = {
-  pr_summary: string; // 1. 強み・PR
-  episode: string;    // 2. 具体的なエピソード
-  policy: string;     // 3. 大切にしていること(価値観)
-  occupation: string; // 4. 希望職種
+const TOTAL = 4;
+
+/** 「当てはまるものがない」を選んだら他の選択を外し、他を選んだら「ない」を外す */
+const withNone = (next: string[], previous: string[]) => {
+  const addedNone = next.includes(NONE) && !previous.includes(NONE);
+  if (addedNone) return [NONE];
+  return next.filter((item) => item !== NONE);
 };
 
 export default function CVStep1() {
   const router = useStepRouter();
-  const [openHint, setOpenHint] = useState<'pr_summary' | 'episode' | 'policy' | null>(null);
+  const [answers, setAnswers] = useState<HearingAnswers>(emptyAnswers);
+  const [question, setQuestion] = useState(0);
+  const [showExample, setShowExample] = useState(false);
   const [storageError, setStorageError] = useState<ClientFailure | null>(null);
-  const { register, handleSubmit, setValue } = useForm<AiInputData>();
-  const hintButtonClass =
-    'inline-flex h-5 w-5 items-center justify-center rounded-full border border-gray-300 bg-white text-[11px] font-medium leading-none text-gray-500 transition-colors duration-[var(--motion-duration-fast)] ease-[var(--motion-ease-out)] hover:border-blue-600 hover:text-blue-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-600/30';
+  const [needMore, setNeedMore] = useState(false);
 
   useEffect(() => {
-    // 以前の入力があればロード
-    const saved = loadAiInputs();
-    if (saved.status === 'ready') {
-      setValue('pr_summary', saved.inputs.pr_summary);
-      setValue('episode', saved.inputs.episode);
-      setValue('policy', saved.inputs.policy || '');
-      setValue('occupation', saved.inputs.occupation || '');
-    }
-  }, [setValue]);
+    let active = true;
+    // 前回の回答があれば復元する。旧形式の自由記述は自由入力欄へ引き継ぐ（端末の保存領域はマウント後に読む）
+    void Promise.resolve().then(() => {
+      if (!active) return;
+      const saved = loadHearing();
+      if (saved) {
+        setAnswers(saved);
+        return;
+      }
+      const legacy = loadAiInputs();
+      if (legacy.status === 'ready') setAnswers(answersFromLegacy(legacy.inputs));
+    });
+    return () => { active = false; };
+  }, []);
 
-  const onSubmit = (data: AiInputData) => {
+  const update = (patch: Partial<HearingAnswers>) => {
+    setAnswers((current) => {
+      const next = { ...current, ...patch };
+      try { saveHearing(next); } catch { /* 保存できなくても回答は画面に残す */ }
+      return next;
+    });
+    setNeedMore(false);
+  };
+
+  const category = HEARING_CATEGORIES.find((item) => item.value === answers.category) ?? HEARING_CATEGORIES[HEARING_CATEGORIES.length - 1];
+
+  const goTo = (next: number) => {
+    setQuestion(next);
+    setShowExample(false);
+    window.scrollTo({ top: 0 });
+  };
+
+  const finish = () => {
+    if (!hasEnoughForDraft(answers)) {
+      setNeedMore(true);
+      return;
+    }
     try {
-      localStorage.setItem(BRAND_STORAGE_KEYS.aiInputs.current, JSON.stringify(data));
+      localStorage.setItem(BRAND_STORAGE_KEYS.aiInputs.current, JSON.stringify(toAiInputs(answers)));
       setStorageError(null);
     } catch {
       const failure = { code: 'CLIENT_STORAGE_ERROR', correlationId: newCorrelationId(), retryable: false,
@@ -53,202 +94,159 @@ export default function CVStep1() {
     router.push('/cv/2');
   };
 
+  const onBack = () => (question === 0 ? router.push('/resume/5') : goTo(question - 1));
+  const onNext = () => (question === TOTAL - 1 ? finish() : goTo(question + 1));
+
   return (
     <div className="lx">
-      <PageIntro
-        eyebrow="Step 06 — Interview"
-        title="自己PR作成のためのヒアリング"
-        description="以下の質問にお答えください。AIが回答内容を分析し、あなたの魅力が伝わる自己PRを作成します。"
-      />
-      
-      <form onSubmit={handleSubmit(onSubmit)} className="space-y-8">
-        
-        {/* Q1 */}
-        <div>
-          <div className="flex items-center gap-2 mb-2">
-            <label className="block text-sm font-bold text-gray-700">
-              1. 自己の強みやPRしたいことを教えてください
-            </label>
-            <button
-              type="button"
-              onClick={() => setOpenHint('pr_summary')}
-              aria-expanded={openHint === 'pr_summary'}
-              aria-label="回答例を見る"
-              className={hintButtonClass}
-            >
-              ?
-            </button>
+      <p className="mb-2 text-xs font-medium tabular-nums text-gray-500" aria-live="polite">
+        質問 {question + 1} / {TOTAL}
+      </p>
+
+      {question === 0 && (
+        <>
+          <PageIntro
+            eyebrow="Step 06 — Interview"
+            title="どの仕事について答えますか？"
+            description="いちばん伝えたい仕事を選ぶと、その仕事に合った質問を表示します。"
+          />
+          <div className="space-y-8">
+            <ChoiceGroup
+              legend="仕事の種類"
+              hideLegend
+              options={HEARING_CATEGORIES.map((item) => ({ value: item.value, label: item.label }))}
+              value={answers.category}
+              onChange={(value) => {
+                // 職種を変えたら、前の職種の選択肢は外す（見えない選択を送らないため）
+                if (value !== answers.category) update({ category: value, actions: [] });
+              }}
+            />
+            <Input
+              label="希望している職種（任意）"
+              value={answers.occupation}
+              onChange={(event) => update({ occupation: event.target.value })}
+              placeholder="例：販売スタッフ、一般事務"
+            />
           </div>
-          <textarea
-            {...register('pr_summary', { required: true })}
-            className="w-full px-3 py-2 border rounded h-24"
-            placeholder="例: 私の強みは「粘り強さ」と「チームワーク」です。困難な課題でも諦めず..."
-          />
-        </div>
+        </>
+      )}
 
-        {/* Q2 */}
-        <div>
-          <div className="flex items-center gap-2 mb-2">
-            <label className="block text-sm font-bold text-gray-700">
-              2. 強みが生かされた具体的なエピソードを教えてください
-            </label>
-            <button
-              type="button"
-              onClick={() => setOpenHint('episode')}
-              aria-expanded={openHint === 'episode'}
-              aria-label="回答例を見る"
-              className={hintButtonClass}
-            >
-              ?
-            </button>
+      {question === 1 && (
+        <>
+          <PageIntro
+            eyebrow="Step 06 — Interview"
+            title="仕事で工夫したことは？"
+            description={`${category.label}の仕事を思い出し、近いものを選んでください。いくつでも選べます。`}
+          />
+          <div className="space-y-6">
+            <ChoiceGroup
+              legend="工夫したこと"
+              hideLegend
+              layout="list"
+              multiple
+              options={[...category.actions, NONE].map((item) => ({ value: item, label: item }))}
+              value={answers.actions}
+              onChange={(next) => update({ actions: withNone(next, answers.actions) })}
+            />
+            <Textarea
+              label="その他・自分で入力する（任意）"
+              rows={3}
+              value={answers.actionsOther}
+              onChange={(event) => update({ actionsOther: event.target.value })}
+              placeholder="選択肢にないことを自由に書けます"
+              containerClassName="mb-0"
+            />
+            <p className="rounded-lg bg-gray-100/70 px-4 py-3 text-xs text-gray-600">次の質問で、具体的な場面を振り返ります。</p>
           </div>
-          <textarea
-            {...register('episode', { required: true })}
-            className="w-full px-3 py-2 border rounded h-32"
-            placeholder="例: 前職のプロジェクトでトラブルが発生した際、関係各所と調整を行い..."
-          />
-        </div>
+        </>
+      )}
 
-        {/* Q3 */}
-        <div>
-          <div className="flex items-center gap-2 mb-2">
-            <label className="block text-sm font-bold text-gray-700">
-              3. 仕事をする上で大切にしていることを、理由を含めて教えてください
-            </label>
-            <button
-              type="button"
-              onClick={() => setOpenHint('policy')}
-              aria-expanded={openHint === 'policy'}
-              aria-label="回答例を見る"
-              className={hintButtonClass}
-            >
-              ?
-            </button>
-          </div>
-          <textarea
-            {...register('policy')}
-            className="w-full px-3 py-2 border rounded h-24"
-            placeholder="例: 「相手の期待を少し超えること」を大切にしています。なぜなら..."
+      {question === 2 && (
+        <>
+          <PageIntro
+            eyebrow="Step 06 — Interview"
+            title="それはどんな場面でしたか？"
+            description="場面を選び、そのときにしたことを短く書いてください。一言でもかまいません。"
           />
-        </div>
-
-        {/* Q4 */}
-        <div>
-          <label className="block text-sm font-bold text-gray-700 mb-2">
-            4. 希望している職種を教えてください
-          </label>
-          <input 
-            {...register('occupation')} 
-            className="w-full px-3 py-2 border rounded" 
-            placeholder="例: 法人営業、Webエンジニア"
-          />
-        </div>
-
-      <AiErrorNotice error={storageError} preservesInput={false} />
-      <div className="lx-reveal flex justify-end pt-4" style={stagger(4)}>
-        <div className="lx-sheen">
-          <Button type="submit">自己PRの生成へ進む</Button>
-        </div>
-      </div>
-      {openHint && (
-        <div
-          className="fixed inset-0 z-40 flex items-start justify-center bg-black/30 px-4 py-6"
-          onClick={() => setOpenHint(null)}
-        >
-          <div
-            className="relative w-full max-w-[min(28rem,92vw)] max-h-[80vh] overflow-y-auto rounded-lg border border-gray-200 bg-white p-4 text-xs text-gray-800 shadow-xl"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <button
-              type="button"
-              aria-label="ヒントを閉じる"
-              className="absolute right-2 top-2 inline-flex h-6 w-6 items-center justify-center rounded-full bg-gray-100 text-gray-500 shadow-sm transition hover:bg-gray-200"
-              onClick={() => setOpenHint(null)}
-            >
-              ×
-            </button>
-            <div className="space-y-4 pr-1">
-              {openHint === 'pr_summary' && (
-                <>
-                  <div>
-                    <p className="font-semibold text-gray-700">【営業】</p>
-                    <p className="mt-1">私の強みは「ヒアリング力と課題解決型の提案力」です。顧客の本質的な課題をつかみ、最適な解決策に導けます。</p>
-                  </div>
-                  <div>
-                    <p className="font-semibold text-gray-700">【事務】</p>
-                    <p className="mt-1">私の強みは「正確でミスの少ない事務処理能力」と「サポート力」です。周囲を支えながら効率的に業務を進められます。</p>
-                  </div>
-                  <div>
-                    <p className="font-semibold text-gray-700">【接客】</p>
-                    <p className="mt-1">私の強みは「相手の気持ちをくみ取るコミュニケーション能力」です。お客様に信頼される接客ができます。</p>
-                  </div>
-                  <div>
-                    <p className="font-semibold text-gray-700">【工場（製造）】</p>
-                    <p className="mt-1">私の強みは「集中力と丁寧さ」です。ミスを防ぎながらコツコツ作業を続けることが得意です。</p>
-                  </div>
-                </>
-              )}
-              {openHint === 'episode' && (
-                <>
-                  <div>
-                    <p className="font-semibold text-gray-700">【営業職】</p>
-                    <p className="mt-1">私は、顧客の課題を深く理解した上で最適な提案ができる点に強みがあります。課題を正しく捉えた提案は、顧客満足と売上の双方に直結すると考えているためです。</p>
-                    <p className="mt-1">実際に、既存顧客の売上が伸び悩んでいた際、業務フローを詳細にヒアリングし「非効率な作業工程」が課題であることを発見しました。そこで、既存プランの改善と新しいサービスの組み合わせを提案したところ、年間売上が〇〇万円増加し、部署表彰をいただきました。</p>
-                    <p className="mt-1">この経験から、顧客の状況を的確に捉え提案につなげる力が私の強みだと自信を持っています。</p>
-                  </div>
-                  <div>
-                    <p className="font-semibold text-gray-700">【事務職】</p>
-                    <p className="mt-1">私は、正確性を保ちながら業務改善につなげる力が強みです。事務は正確な処理だけでなく、全体の効率を上げる工夫が求められると考えているからです。</p>
-                    <p className="mt-1">繁忙期に大量のデータ入力が発生した際、入力ルールがバラバラなことでミスや時間ロスが多い状況でした。そこで私は、入力ルールを統一したフォーマットを作成しチームに共有。結果、処理速度が20％向上し、ミスも大幅に減少しました。</p>
-                    <p className="mt-1">業務の正確性を守りながら改善を進められる点が、私の強みであり価値だと考えています。</p>
-                  </div>
-                  <div>
-                    <p className="font-semibold text-gray-700">【接客職】</p>
-                    <p className="mt-1">私は、お客様のニーズを正確に把握し、満足度の高い接客につなげる力があります。接客において、お客様が本当に求めていることを理解することが、信頼につながるためです。</p>
-                    <p className="mt-1">購入を迷っていたお客様に対し、使用シーンを丁寧にヒアリングした上で複数の商品を比較しながら説明したところ、「丁寧で安心できた」と評価いただき、その場で購入につながりました。その後、指名をいただくことも増えました。</p>
-                    <p className="mt-1">お客様の気持ちを汲み取った接客ができることが私の大きな強みです。</p>
-                  </div>
-                  <div>
-                    <p className="font-semibold text-gray-700">【工場（製造職）】</p>
-                    <p className="mt-1">私は、正確な作業と改善提案により品質向上に貢献できる点が強みです。製造現場では、小さな改善が大きな生産性向上につながると理解しているためです。</p>
-                    <p className="mt-1">不良品が増えていたラインで、作業工程ごとの手順を洗い出し、問題箇所を可視化しました。そこで改善案を提案し実施した結果、不良率が〇〇％削減され、班長から表彰をいただきました。</p>
-                    <p className="mt-1">確実な作業に加えて改善に取り組める点が、現場で発揮できる私の強みです。</p>
-                  </div>
-                </>
-              )}
-              {openHint === 'policy' && (
-                <>
-                  <div>
-                    <p className="font-semibold text-gray-700">【営業職】</p>
-                    <p className="mt-1">私が最も大切にしているのは「信頼関係の構築」です。営業は単なる商品説明ではなく、信頼があるからこそ価値で選ばれる仕事だと考えているためです。</p>
-                    <p className="mt-1">実際に、顧客と定期的にコミュニケーションを取りながら課題を聞き出し、丁寧に改善提案を行ったことで「あなたから買いたい」という言葉をいただき、継続契約にもつながりました。</p>
-                    <p className="mt-1">だからこそ、私は信頼を積み重ねる営業スタイルを最も大切にしています。</p>
-                  </div>
-                  <div>
-                    <p className="font-semibold text-gray-700">【事務職】</p>
-                    <p className="mt-1">私は「正確性と期日遵守」を最も大切にしています。事務のミスは会社全体の信用や業務に影響するため、最も重要だと考えているからです。</p>
-                    <p className="mt-1">提出期限が重なった繁忙期でも、優先順位を整理し、全業務を期限内にミスなく完了させたことで部署全体の進行がスムーズになり、上司から評価をいただきました。</p>
-                    <p className="mt-1">この経験から、正確で期限を守る姿勢を今後も徹底していきます。</p>
-                  </div>
-                  <div>
-                    <p className="font-semibold text-gray-700">【接客職】</p>
-                    <p className="mt-1">私が大切にしているのは「相手目線で行動すること」です。お客様が快適に過ごせるかどうかは、相手の立場を理解できるかに左右されるためです。</p>
-                    <p className="mt-1">混雑時にもお客様一人ひとりの状況を確認し、声がけや案内を工夫したことで、クレームが減少し、店舗評価が向上しました。</p>
-                    <p className="mt-1">相手目線で考え続ける姿勢が、質の高い接客につながると確信しています。</p>
-                  </div>
-                  <div>
-                    <p className="font-semibold text-gray-700">【工場（製造職）】</p>
-                    <p className="mt-1">私は「安全第一」を最も大切にしています。安全が守られてこそ、高品質な製品づくりや効率向上につながるためです。</p>
-                    <p className="mt-1">作業手順が複雑な工程で危険が潜んでいたため、危険箇所の見える化や手順改善を提案し、事故ゼロを維持できました。上司からも「現場の安全意識が高まった」と評価されました。</p>
-                    <p className="mt-1">安全意識を高く持ち続けることが、安定した生産に欠かせないと考えています。</p>
-                  </div>
-                </>
+          <div className="space-y-6">
+            <ChoiceGroup
+              legend="場面"
+              multiple
+              options={[...SCENES, NONE].map((item) => ({ value: item, label: item }))}
+              value={answers.scenes}
+              onChange={(next) => update({ scenes: withNone(next, answers.scenes) })}
+            />
+            <Textarea
+              label="そのときにしたこと・工夫したこと"
+              rows={4}
+              value={answers.episode}
+              onChange={(event) => update({ episode: event.target.value })}
+              placeholder="例を見てから、自分の言葉で書いてください"
+              containerClassName="mb-0"
+            />
+            <div>
+              <button
+                type="button"
+                onClick={() => setShowExample((value) => !value)}
+                aria-expanded={showExample}
+                className="min-h-[44px] text-sm font-semibold text-blue-700 underline-offset-4 hover:underline"
+              >
+                {showExample ? '回答例を閉じる' : '回答例を見る'}
+              </button>
+              {showExample && (
+                <div className="lx-expand rounded-lg border border-gray-200 bg-gray-50 p-4 text-sm text-gray-700">
+                  <p className="text-xs font-medium text-gray-500">回答例（{category.label}・架空）</p>
+                  <p className="mt-1">{category.example}</p>
+                  <p className="mt-2 text-xs text-gray-500">例文は回答に入りません。数字や役職は、実際にあったことだけを書いてください。</p>
+                </div>
               )}
             </div>
           </div>
+        </>
+      )}
+
+      {question === 3 && (
+        <>
+          <PageIntro
+            eyebrow="Step 06 — Interview"
+            title="仕事で大切にしていることは？"
+            description="近いものを選ぶか、自分の言葉で書いてください。飛ばしてもかまいません。"
+          />
+          <div className="space-y-6">
+            <ChoiceGroup
+              legend="大切にしていること"
+              hideLegend
+              multiple
+              options={VALUES.map((item) => ({ value: item, label: item }))}
+              value={answers.values}
+              onChange={(next) => update({ values: next })}
+            />
+            <Textarea
+              label="理由やエピソード（任意）"
+              rows={3}
+              value={answers.valuesOther}
+              onChange={(event) => update({ valuesOther: event.target.value })}
+              containerClassName="mb-0"
+            />
+          </div>
+        </>
+      )}
+
+      {needMore && (
+        <div role="alert" className="mt-6 space-y-2 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-900">
+          <p>下書きを作るには、工夫したことを1つ選ぶか、場面の質問でしたことを書いてください。</p>
+          <button type="button" onClick={() => goTo(2)} className="min-h-[44px] font-semibold underline underline-offset-2">
+            場面の質問に戻る
+          </button>
         </div>
       )}
-      </form>
+      <AiErrorNotice error={storageError} preservesInput={false} />
+
+      <StepActionBar
+        onBack={onBack}
+        status={<p className="text-center text-xs text-gray-500">回答はこの端末に保存され、前の質問に戻って直せます</p>}
+        primary={{ label: question === TOTAL - 1 ? '下書きを作る' : '次の質問へ', onClick: onNext }}
+      />
     </div>
   );
 }
