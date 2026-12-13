@@ -34,7 +34,8 @@ body {
   font-family: var(--font-geist-sans), system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   font-size: 16px;
   line-height: 1.6;
-  overflow-x: hidden;
+  /* hidden だと body がスクロール領域になり、画面下の操作バー（sticky）が固定されない。clip は領域を作らない */
+  overflow-x: clip;
 }
 
 main {
@@ -68,7 +69,8 @@ textarea {
 
 html {
   scroll-padding-top: 4.5rem;
-  scroll-padding-bottom: 6rem;
+  /* 画面下の操作バー（保存表示＋ボタン）に、フォーカスした入力欄が隠れないようにする */
+  scroll-padding-bottom: 9rem;
 }
 
 /* ステップ遷移 (View Transitions)。進む=右から入り左へ抜ける / 戻る=その逆 */
