@@ -13,6 +13,30 @@ const LEGACY_PENDING_SAVE_KEYS = ['aidesu_resume_pending_save'] as const;
 const active = new Map<string, Promise<boolean>>();
 const waiters = new Map<string, { resumeId: string; resolve: (value: Response) => void; reject: (error: Error) => void }>();
 
+/**
+ * 画面下部の保存表示に使う状態。
+ * saving: 送信中 / saved: サーバーへ保存済み / unsent: 端末に残っていて未送信（再送できる）
+ * failed: 端末にも残らない操作（学歴の追加など）が失敗した / idle: まだ何も保存していない
+ */
+export type ResumeSaveState = 'idle' | 'saving' | 'saved' | 'unsent' | 'failed';
+let saveState: ResumeSaveState = 'idle';
+const saveStateListeners = new Set<() => void>();
+
+export function setResumeSaveState(next: ResumeSaveState) {
+  if (saveState === next) return;
+  saveState = next;
+  for (const listener of saveStateListeners) listener();
+}
+
+export function getResumeSaveState() {
+  return saveState;
+}
+
+export function subscribeResumeSaveState(listener: () => void) {
+  saveStateListeners.add(listener);
+  return () => { saveStateListeners.delete(listener); };
+}
+
 function readPendingSaves(): PendingSave[] {
   if (typeof window === 'undefined') return [];
   const raw = localStorage.getItem(PENDING_SAVE_KEY)
@@ -57,9 +81,13 @@ function drain(resumeId: string): Promise<boolean> {
   if (running) return running;
   const task = (async () => {
     try {
+      if (readPendingSaves().some(item => item.resumeId === resumeId)) setResumeSaveState('saving');
       for (;;) {
         const pending = readPendingSaves().find(item => item.resumeId === resumeId);
-        if (!pending) return true;
+        if (!pending) {
+          if (saveState === 'saving') setResumeSaveState('saved');
+          return true;
+        }
         invalidateResumeCache(resumeId);
         const response = await fetch('/api/data/resume', {
           method: pending.method, headers: { 'Content-Type': 'application/json' },
@@ -72,6 +100,7 @@ function drain(resumeId: string): Promise<boolean> {
         waiters.delete(pending.id);
       }
     } catch {
+      setResumeSaveState('unsent');
       // Retain every unsent operation, including POST before a subsequent PATCH.
       for (const [id, waiter] of waiters) {
         if (waiter.resumeId !== resumeId) continue;

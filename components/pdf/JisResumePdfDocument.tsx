@@ -3,6 +3,7 @@ import 'server-only';
 import React from 'react';
 import { Document, Page, Text, View, StyleSheet, Font, Image } from '@react-pdf/renderer';
 import path from 'node:path';
+import { EDUCATION_END_LABEL, educationStatusOf, isStatusMark } from '@/lib/resume/education-suggest';
 
 const notoSansSrc = path.join(process.cwd(), 'public', 'fonts', 'NotoSansJP-Regular.ttf');
 
@@ -266,13 +267,22 @@ export const JisResumePdfDocument = ({
       sort: 1,
       val: (e.start_year || 0) * 100 + (e.start_month || 0),
     })),
-    ...(educations || []).map((e: any) => ({
-      year: e.end_year,
-      month: e.end_month,
-      content: `${e.school_name ?? ''} ${e.degree || ''} 卒業`,
-      sort: 1,
-      val: (e.end_year || 0) * 100 + (e.end_month || 0),
-    })),
+    ...(educations || [])
+      // 在学中で卒業予定が未入力の学校は、終了の行を出さない
+      .filter((e: any) => !(educationStatusOf(e) === 'enrolled' && !e.end_year))
+      .map((e: any) => {
+        const status = educationStatusOf(e);
+        const degree = isStatusMark(e.degree) ? '' : e.degree || '';
+        return {
+          year: e.end_year,
+          month: e.end_month,
+          content: status === 'graduated'
+            ? `${e.school_name ?? ''} ${degree} 卒業`
+            : `${e.school_name ?? ''} ${EDUCATION_END_LABEL[status]}`,
+          sort: 1,
+          val: (e.end_year || 0) * 100 + (e.end_month || 0),
+        };
+      }),
     { type: 'header', content: ' ', sort: 1.5 },
     { type: 'header', content: '職歴', sort: 2 },
     ...(works || []).map((w: any) => ({

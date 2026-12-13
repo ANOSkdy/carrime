@@ -29,7 +29,8 @@ export const AppShell = ({ title, footer, children }: AppShellProps) => {
         </div>
       </header>
 
-      <div className="flex-1 overflow-y-auto pt-14" style={{ WebkitOverflowScrolling: 'touch' }}>
+      {/* 文書全体でスクロールする。ここを overflow にすると画面下の操作バー（sticky）が固定されない */}
+      <div className="flex-1 pt-14">
         <main className={`w-full px-4 ${mainPaddingBottom}`}>
           {children}
         </main>

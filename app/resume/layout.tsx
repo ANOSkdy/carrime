@@ -2,30 +2,17 @@
 
 import React from 'react';
 import { usePathname } from 'next/navigation';
-import { WizardNav } from '@/components/ui/WizardNav';
 import { AppShell } from '@/components/layout/AppShell';
+import { JOURNEY_STEPS, JourneyProgress, journeyStepFromPath } from '@/components/wizard/JourneyProgress';
 
 export default function ResumeLayout({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
-  const currentStep = parseInt(pathname?.split('/').pop() || '1');
-
-  const steps = [
-    '基本情報',
-    '状況確認',
-    '学歴',
-    '職歴',
-    '希望条件'
-  ];
+  const step = journeyStepFromPath(pathname);
 
   return (
-    <AppShell title="履歴書作成">
-      <div className="space-y-4">
-        <WizardNav
-          currentStep={currentStep}
-          totalSteps={5}
-          basePath="/resume"
-          labels={steps}
-        />
+    <AppShell title={JOURNEY_STEPS[step - 1] ?? '履歴書作成'}>
+      <div className="space-y-2">
+        <JourneyProgress step={step} />
         <div className="rounded-xl border border-gray-200 bg-white p-4 shadow-sm">
           {children}
         </div>

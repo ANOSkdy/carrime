@@ -6,6 +6,7 @@ import { requireCrmAdmin } from '@/lib/crm/session';
 import { FormSection } from '@/components/layout/FormSection';
 import { getResumeBundle } from '@/lib/db/resume';
 import { isValidResumeId, normalizeResumeId, normalizeReturnTo } from '@/lib/crm/resume-id';
+import { isStatusMark } from '@/lib/resume/education-suggest';
 
 type SearchParams = {
   from?: string;
@@ -269,6 +270,7 @@ export default async function CrmDetailPage({
                     </div>
                     <div className="lx-num text-xs text-gray-500">
                       {start || '入学時期未入力'} {end ? `〜 ${end}` : ''}
+                      {typeof edu.degree === 'string' && isStatusMark(edu.degree) ? `（${edu.degree}）` : ''}
                     </div>
                   </div>
                 );

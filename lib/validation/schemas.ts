@@ -11,7 +11,7 @@ const optionalString = (max: number) =>
     .nullable();
 
 const optionalEmail = z
-  .union([z.string().email().max(254), z.literal('')])
+  .union([z.string().email('メールアドレスの形式で入力してください（例：name@example.com）').max(254), z.literal('')])
   .optional()
   .nullable()
     .transform((value) => (value === '' || value == null ? undefined : value))

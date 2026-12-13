@@ -1,59 +1,106 @@
 ﻿'use client';
 
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useStepRouter } from '@/lib/navigation/use-step-router';
-import { useForm } from 'react-hook-form';
 import { Input } from '@/components/form/Input';
-import { Select } from '@/components/ui/Select';
-import { Button } from '@/components/ui/Button';
 import { PageIntro } from '@/components/layout/PageIntro';
 import { FormSection } from '@/components/layout/FormSection';
-import { stagger } from '@/lib/ui/stagger';
+import { ChoiceGroup, type ChoiceOption } from '@/components/wizard/ChoiceGroup';
+import { StepActionBar } from '@/components/wizard/StepActionBar';
+import { loadResumeResource } from '@/lib/storage/resume-resource';
 import { ensureResumeId, hasPendingResumeSave, retryPendingResumeSave, saveResumePatchInBackground } from '@/lib/storage/resume-save';
 
-type FormData = {
-  job_change_count: number;
-  current_status: string;
-  desired_joining_date: string;
+// 保存する値は従来と同じ文字列（CRM・PDFの表示を変えないため）
+const statusOptions: ChoiceOption[] = [
+  { value: '在職中', label: '在職中', description: '現在の職場で働いている' },
+  { value: '離職中', label: '離職中', description: '今は仕事をしていない' },
+  { value: '学生', label: '学生' },
+];
+
+const joiningOptions: ChoiceOption[] = [
+  { value: 'すぐにでも', label: 'すぐにでも' },
+  { value: '3ヶ月以内', label: '3か月以内' },
+  { value: '半年以内', label: '半年以内' },
+  { value: '未定', label: '未定' },
+];
+
+const changeOptions: ChoiceOption[] = [
+  { value: '0', label: '0回' },
+  { value: '1', label: '1回' },
+  { value: '2', label: '2回' },
+  { value: '3+', label: '3回以上' },
+];
+
+type ChangeChoice = '0' | '1' | '2' | '3+';
+
+const toChangeChoice = (count: number | null | undefined): ChangeChoice | null => {
+  if (count == null || !Number.isFinite(count)) return null;
+  if (count >= 3) return '3+';
+  return String(Math.max(0, Math.trunc(count))) as ChangeChoice;
 };
 
 export default function ResumeStep2() {
   const router = useStepRouter();
-  const { register, handleSubmit } = useForm<FormData>({
-    defaultValues: {
-      job_change_count: 0,
-      current_status: '在職中',
-      desired_joining_date: 'すぐにでも'
-    }
-  });
-
-  const [isRetryingSave, setIsRetryingSave] = useState(false);
+  // null は「未回答」。「未定」は選択肢として区別して保存する
+  const [currentStatus, setCurrentStatus] = useState<string | null>(null);
+  const [joiningDate, setJoiningDate] = useState<string | null>(null);
+  const [changeChoice, setChangeChoice] = useState<ChangeChoice | null>(null);
+  const [exactCount, setExactCount] = useState('');
+  const [exactError, setExactError] = useState<string | undefined>();
+  const touched = useRef(false);
 
   useEffect(() => {
     const resumeId = ensureResumeId();
     if (!resumeId) return;
-    if (hasPendingResumeSave(resumeId)) {
-      queueMicrotask(() => setIsRetryingSave(true));
-      void retryPendingResumeSave(resumeId).finally(() => {
-        setIsRetryingSave(false);
+    if (hasPendingResumeSave(resumeId)) void retryPendingResumeSave(resumeId);
+
+    let active = true;
+    // 戻ってきたときも、保存済みの選択を表示する
+    loadResumeResource(resumeId, 'bundle')
+      .then((data) => {
+        const resume = data?.resume;
+        if (!active || !resume || touched.current) return;
+        setCurrentStatus(resume.current_status ?? null);
+        setJoiningDate(resume.desired_joining_date ?? null);
+        const count = resume.job_change_count ?? null;
+        setChangeChoice(toChangeChoice(count));
+        if (count != null && count >= 3) setExactCount(String(count));
+      })
+      .catch(() => {
+        // 読み込めなくても未回答のまま入力を続けられる
       });
-    }
+    return () => { active = false; };
   }, []);
 
-  const onSubmit = (data: FormData) => {
+  const markTouched = () => { touched.current = true; };
+
+  const onNext = () => {
     const resumeId = ensureResumeId();
     if (!resumeId) {
-      alert('履歴書IDが見つかりません。Step 1からやり直してください。');
       router.push('/resume/1');
       return;
     }
 
-    const payload = {
-      resume_id: resumeId,
-      ...data,
-    };
+    let jobChangeCount: number | undefined;
+    if (changeChoice === '3+') {
+      const parsed = Number(exactCount);
+      if (!exactCount.trim() || !Number.isInteger(parsed) || parsed < 3 || parsed > 99) {
+        setExactError('3以上の回数を数字で入力してください');
+        document.getElementById('job-change-exact')?.focus();
+        return;
+      }
+      jobChangeCount = parsed;
+    } else if (changeChoice !== null) {
+      jobChangeCount = Number(changeChoice);
+    }
 
-    saveResumePatchInBackground(payload);
+    // 未回答の項目は送らず、保存済みの値を消さない
+    const payload: Record<string, unknown> = { resume_id: resumeId };
+    if (currentStatus) payload.current_status = currentStatus;
+    if (joiningDate) payload.desired_joining_date = joiningDate;
+    if (jobChangeCount !== undefined) payload.job_change_count = jobChangeCount;
+
+    if (Object.keys(payload).length > 1) saveResumePatchInBackground(payload);
     router.push('/resume/3');
   };
 
@@ -61,56 +108,68 @@ export default function ResumeStep2() {
     <div className="lx">
       <PageIntro
         eyebrow="Step 02 — Status"
-        title="現在の状況"
-        description="現在の就業状況と、入社のご希望時期をお知らせください。"
+        title="現在の状況を教えてください"
+        description="当てはまるものをひとつずつ選んでください。分からない項目は飛ばして進めます。"
       />
-      <form onSubmit={handleSubmit(onSubmit)} className="space-y-12">
-        <FormSection index={0} title="経歴">
-          {/* 転職回数 */}
-          <Input
-            label="これまでの転職回数"
-            type="number"
-            inputMode="numeric"
-            min={0}
-            suffix="回"
-            containerClassName="max-w-[10rem]"
-            {...register('job_change_count', { valueAsNumber: true })}
+      <div className="@container space-y-12">
+        <FormSection index={0} title="就業状況">
+          <ChoiceGroup
+            legend="現在の就業状況"
+            hideLegend
+            layout="list"
+            options={statusOptions}
+            value={currentStatus}
+            onChange={(value) => { markTouched(); setCurrentStatus(value); }}
           />
         </FormSection>
 
-        <FormSection index={1} title="現在の状況と希望">
-          {/* 就業状況 */}
-          <Select label="現在の就業状況" {...register('current_status')}>
-            <option value="在職中">在職中 (現職で働いている)</option>
-            <option value="離職中">離職中 (仕事はしていない)</option>
-            <option value="学生">学生</option>
-          </Select>
-
-          {/* 入社希望時期 */}
-          <Select label="入社希望時期" {...register('desired_joining_date')}>
-            <option value="すぐにでも">すぐにでも</option>
-            <option value="3ヶ月以内">3ヶ月以内</option>
-            <option value="半年以内">半年以内</option>
-            <option value="未定">未定</option>
-          </Select>
+        <FormSection index={1} title="入社を希望する時期">
+          <ChoiceGroup
+            legend="入社を希望する時期"
+            hideLegend
+            options={joiningOptions}
+            value={joiningDate}
+            onChange={(value) => { markTouched(); setJoiningDate(value); }}
+          />
         </FormSection>
 
-        {isRetryingSave && (
-          <p className="inline-flex items-center gap-2 text-[13px] tracking-[0.04em] text-gray-500">
-            <span className="lx-breath h-1.5 w-1.5 rounded-full bg-current" />
-            保存中です
-          </p>
-        )}
+        <FormSection index={2} title="これまでの転職回数">
+          <ChoiceGroup
+            legend="これまでの転職回数"
+            hideLegend
+            options={changeOptions}
+            value={changeChoice}
+            onChange={(value) => {
+              markTouched();
+              setChangeChoice(value as ChangeChoice);
+              setExactError(undefined);
+            }}
+          />
+          {changeChoice === '3+' && (
+            <div className="lx-expand">
+              <Input
+                id="job-change-exact"
+                label="正確な転職回数"
+                type="number"
+                inputMode="numeric"
+                min={3}
+                max={99}
+                suffix="回"
+                containerClassName="max-w-[12rem]"
+                value={exactCount}
+                error={exactError}
+                onChange={(event) => {
+                  markTouched();
+                  setExactCount(event.target.value);
+                  setExactError(undefined);
+                }}
+              />
+            </div>
+          )}
+        </FormSection>
+      </div>
 
-        <div className="lx-reveal flex gap-3 pt-4" style={stagger(3)}>
-          <div className="min-w-0 flex-1">
-            <Button type="button" variant="outline" onClick={() => router.back()}>戻る</Button>
-          </div>
-          <div className="lx-sheen min-w-0 flex-1">
-            <Button type="submit">保存して次へ進む</Button>
-          </div>
-        </div>
-      </form>
+      <StepActionBar onBack={() => router.push('/resume/1')} primary={{ label: '学歴へ', onClick: onNext }} />
     </div>
   );
 }

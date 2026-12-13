@@ -1,6 +1,6 @@
 import type { Resume, ResumeBundle, ResumeEducationRow, ResumeWorkRow } from '@/lib/db/resume';
 import { cachedResumeResource, invalidateResumeCache } from '@/lib/storage/resume-cache';
-import { waitForResumeSaves } from '@/lib/storage/resume-save';
+import { getResumeSaveState, setResumeSaveState, waitForResumeSaves } from '@/lib/storage/resume-save';
 
 type Resources = {
   profile: { resume: Resume };
@@ -27,9 +27,17 @@ export async function mutateResumeResource(resumeId: string, url: string, option
   handling: { allowErrorResponse?: boolean } = {}) {
   await waitForResumeSaves(resumeId);
   invalidateResumeCache(resumeId);
+  const previousState = getResumeSaveState();
+  setResumeSaveState('saving');
   try {
     const response = await fetch(url, options);
     if (!response.ok && !handling.allowErrorResponse) throw new Error('RESUME_SAVE_FAILED');
+    // 呼び出し側が処理するエラー応答（画像サイズ超過など）は保存表示を変えない
+    setResumeSaveState(response.ok ? 'saved' : previousState);
     return response;
+  } catch (error) {
+    // この操作は端末に保存していないため「未送信」ではなく「保存できなかった」と示す
+    setResumeSaveState('failed');
+    throw error;
   } finally { invalidateResumeCache(resumeId); }
 }
